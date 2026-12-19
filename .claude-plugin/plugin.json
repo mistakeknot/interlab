@@ -14,6 +14,7 @@
     }
   },
   "skills": [
+    "./skills/aleph-lab",
     "./skills/autoresearch",
     "./skills/autoresearch-multi"
   ]
