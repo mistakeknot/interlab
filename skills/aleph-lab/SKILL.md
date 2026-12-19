@@ -1,6 +1,6 @@
 ---
 name: aleph-lab
-description: Autonomous experiment & multi-campaign optimization loop via interlab MCP — single-metric edit/benchmark/keep-or-discard cycles and parallel --multi campaign orchestration with mutation provenance; supersedes autoresearch and autoresearch-multi.
+description: Autonomous experiment & multi-campaign optimization loop via interlab MCP — resume or run single-metric edit/benchmark/keep-or-discard cycles and parallel --multi campaign orchestration with mutation provenance; supersedes autoresearch and autoresearch-multi.
 ---
 
 # Aleph Lab — Autonomous Experiment & Campaign Loop
@@ -14,37 +14,37 @@ Confirm the `interlab` MCP server tools are loaded before editing any files (if 
 - **Mutation provenance:** `mutation_record`, `mutation_query`, `mutation_genealogy`
 - **Multi-campaign orchestration (`--multi`):** `plan_campaigns`, `dispatch_campaigns`, `status_campaigns`, `synthesize_campaigns`
 
-## Mode Selection
+## Resume an Active Campaign FIRST (CRITICAL)
 
-- **Single mode (default):** Optimizing one primary metric on one scoped subsystem (`init_experiment` → `run_experiment` → `log_experiment` loop).
-- **Multi-campaign mode (`--multi`):** Broad optimization spanning multiple metrics, subsystems, or competing approaches in parallel (`plan_campaigns` → `dispatch_campaigns` → `status_campaigns` → `synthesize_campaigns`).
+Before starting a new setup, check whether a campaign is already active (e.g., triggered by `hooks/detect-campaign.sh`, an existing `interlab.md`, or active campaign beads):
+- **Single-campaign resume:** Read `interlab.md` and prior `mutation_query` / run logs, then jump directly to **Step 3 (Iterate)**. **Do NOT call `init_experiment` again and do NOT re-run the baseline** — calling `init_experiment` a second time resets run/crash counters and clears the configured file scope.
+- **Multi-campaign resume (`--multi`):** Call `status_campaigns` for the existing `parent_bead_id`. **Do NOT re-run `plan_campaigns`**; re-dispatch and spawn subagents only for incomplete campaigns whose agents stopped.
 
-## Single-Campaign Workflow
+## Single-Campaign Workflow (Fresh Campaign Only)
 
-1. **Setup (`interlab.md` & benchmark script):** Define the primary metric name, direction (`lower_is_better` or `higher_is_better`), scope of editable files, invariants (tests/contracts that must remain green), and a reproducible benchmark command emitting `METRIC <name>=<value>` lines (e.g., `interlab.sh` or scripts in `${CLAUDE_PLUGIN_ROOT}/scripts/`).
-2. **Initialize & Baseline:** Call `init_experiment` with metric name, direction, benchmark command, and mode (standard keep/discard or **record-only**). Run `run_experiment` once on the unmodified baseline and record it via `log_experiment`.
+1. **Setup (`interlab.md` & benchmark script):** Define the primary metric name, direction (`lower_is_better` or `higher_is_better`), file scope, invariants (tests that must stay green), and a reproducible benchmark emitting `METRIC <name>=<value>` lines (`interlab.sh` or `${CLAUDE_PLUGIN_ROOT}/scripts/`). Maintain `interlab.md` as the living document (goal, constraints, ideas backlog, results summary) and archive it when retiring the campaign.
+2. **Initialize & Baseline:** Call `init_experiment` (key optional parameters: `record_only` for observation-only loops, `baseline_metric` if seeded). Run `run_experiment` once on the unmodified baseline and record it via `log_experiment`.
 3. **Iterate:**
-   - Form a concrete, falsifiable hypothesis (check `mutation_query` / `mutation_genealogy` to avoid repeating dead ends).
-   - Apply one focused code change within authorized scope.
-   - Run `run_experiment` and inspect both the primary metric and safety/test checks.
-   - Call `log_experiment` (and `mutation_record` for hypothesis/lineage tracking):
-     - **Standard campaign decisions:** `'keep'` (improved + checks pass), `'discard'` (regressed/neutral), or `'crash'` (build/test failure or non-finite/missing metric).
-     - **Record-only campaign decisions:** ONLY `'record'` or `'crash'` (rejected if `'keep'`/`'discard'` is passed).
-     - **Non-finite / missing primary metric gate:** If the primary metric is missing, `NaN`, or `Inf`, the MCP server rejects `'keep'`/`'discard'`/`'record'` — you MUST log it as `'crash'`.
-4. **Stop & Summarize:** Stop at budget, plateau, or target threshold. Report baseline vs best metric, total runs, kept commits, key rejected hypotheses, and verification status.
+   - Form one falsifiable hypothesis (check `mutation_query` / `mutation_genealogy` to avoid repeating dead ends).
+   - Apply one focused code change within authorized scope. **Do NOT run manual `git` commands (`git commit`/`git checkout`/`git reset`)** — `log_experiment` manages git state. *(Note: a bare `init_experiment` without file scope leaves scope empty, so `log_experiment` will skip auto-commit/revert until file scope is configured.)*
+   - Run `run_experiment` and inspect primary + secondary metrics and correctness checks.
+   - Call `log_experiment` (and `mutation_record` for lineage):
+     - **Standard campaign decisions:** `'keep'` (improved + checks pass), `'discard'` (regressed/neutral, OR **any secondary metric degraded by >20%**), or `'crash'` (build/test failure or invalid metric).
+     - **Record-only campaigns (`record_only: true`):** accept ONLY `'record'` or `'crash'`.
+     - **Non-finite / missing primary metric rule:** The server rejects `'keep'` and `'record'` when the primary metric is missing, `NaN`, or `Inf`, but does **not** block `'discard'` (which records a false `0`). You **MUST log `'crash'`** on missing or non-finite metrics — never `'discard'`.
+4. **Circuit-Breaker Limits & Stop:** Stop at target threshold or circuit-breaker limits (**50 max runs**, **3 consecutive crashes**, **10 runs without improvement**). Report baseline vs best metric, kept commits, rejected hypotheses, and verification status.
 
 ## Multi-Campaign Workflow (`--multi`)
 
-1. **Decompose:** Inspect the repository and design 2–5 disjoint optimization campaigns (non-overlapping file scopes or isolated worktrees) with explicit metrics, directions, and constraints.
-2. **Plan (`plan_campaigns`):** Pass validated `plan_json` to create tracked campaign beads under a `parent_bead_id` (requires `bd` CLI).
-3. **Dispatch (`dispatch_campaigns`):** Launch parallel subagent loops for the planned `parent_bead_id`; each child executes the Single-Campaign Workflow above.
-4. **Monitor & Synthesize:** Track progress via `status_campaigns` and merge/compare cross-campaign outcomes via `synthesize_campaigns` (calling out metric tradeoffs, regressions, and winning mutations).
+1. **Decompose:** Design 2–5 disjoint optimization campaigns (non-overlapping file scopes or isolated worktrees).
+2. **Plan (`plan_campaigns`):** Pass validated `plan_json` to create tracked campaign beads + file scopes under `parent_bead_id` (requires `bd` CLI).
+3. **Claim & Spawn (`dispatch_campaigns` + subagents):** Call `dispatch_campaigns` for `parent_bead_id` — note that **`dispatch_campaigns` only claims the beads and returns the ready campaign list; it does NOT launch agents**. The orchestrator MUST then spawn **one parallel subagent per ready campaign**, instructing each child to run the loop directly and **NOT call `init_experiment`** (which would erase the file scope written by `plan_campaigns`).
+4. **Monitor & Synthesize:** Track progress via `status_campaigns` and merge/compare outcomes via `synthesize_campaigns`.
 
 ## Hard Invariants
 
-- Never weaken tests, skip correctness checks, or cherry-pick noisy single-sample wins.
-- Always call `run_experiment` immediately before `log_experiment` (the server rejects orphaned logs).
-- Keep every experimental edit reversible and within declared file scope.
+- Never weaken tests, skip correctness checks, or run manual `git` commands inside a managed loop.
+- Always call `run_experiment` immediately before `log_experiment`.
 
 ## Legacy Compatibility
 
