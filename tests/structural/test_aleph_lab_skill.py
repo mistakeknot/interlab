@@ -11,31 +11,70 @@ REFS_DIR = AL_DIR / "references"
 
 STACK_REFS = {
     "profile-rust.md": (
+        'PROF_DIR="$(mktemp -d)"',
+        "${PROF_DIR:?}",
+        'rm -rf "${PROF_DIR:?}"',
         "cargo flamegraph",
+        "--manifest-path",
         "perf record",
+        "--call-graph fp",
         "samply",
         "dhat",
+        "Profiler::builder()",
+        ".file_name(",
         "heaptrack",
         "criterion",
+        "std::hint::black_box",
         "debug = true",
     ),
     "profile-sql.md": (
+        'PROF_DIR="$(mktemp -d)"',
+        "${PROF_DIR:?}",
+        'rm -rf "${PROF_DIR:?}"',
         "EXPLAIN (ANALYZE, BUFFERS)",
         "EXPLAIN QUERY PLAN",
+        ".stats on",
+        "Fullscan Steps",
+        ".backup",
+        "VACUUM INTO",
+        "ORDER BY",
+        "public plan visualizers",
         "Prisma",
         "Drizzle",
         "N+1",
         "selectivity",
     ),
     "profile-node.md": (
+        'PROF_DIR="$(mktemp -d)"',
+        "${PROF_DIR:?}",
+        'rm -rf "${PROF_DIR:?}"',
         "--cpu-prof",
         "--heap-prof",
+        '--diagnostic-dir="${PROF_DIR:?}"',
+        "--heapsnapshot-signal=SIGUSR2",
+        "process.exit(0)",
         "0x",
-        "clinic",
         "monitorEventLoopDelay",
+        "next analyze --output",
+        "next build --webpack",
         "bundle-analyzer",
         "RSC",
         "Core Web Vitals",
+        "TBT",
+    ),
+}
+
+FORBIDDEN_REF_PATTERNS = {
+    "profile-rust.md": (
+        "criterion::black_box",
+    ),
+    "profile-sql.md": (
+        "count + sample",
+        "staging clone",
+        ".scanstats",
+    ),
+    "profile-node.md": (
+        "import { monitorEventLoopDelay, PerformanceObserver }",
     ),
 }
 
@@ -91,41 +130,61 @@ def test_aleph_lab_and_shims_contract():
         assert "deprecated" in stext.lower()
 
 
+def _extract_frontmatter(text: str) -> str:
+    match = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
+    assert match, "Missing YAML frontmatter"
+    return match.group(1)
+
+
 def test_aleph_lab_profile_mode_and_guardrails():
     full = (AL_DIR / "SKILL.md").read_text(encoding="utf-8")
     compact = (AL_DIR / "SKILL-compact.md").read_text(encoding="utf-8")
 
-    # Profile mode documented in both full and compact, and placed BEFORE MCP gate
-    assert "## Profile Mode" in full
-    assert "## Loop Prerequisites" in full
+    # User-style trigger phrase in frontmatter description of both files
+    for label, text in (("SKILL.md", full), ("SKILL-compact.md", compact)):
+        fm = _extract_frontmatter(text)
+        assert "when something is slow and you do not know why" in fm.lower(), (
+            f"{label} frontmatter missing user-style slow/unknown trigger"
+        )
+
+    # Profile mode placed BEFORE MCP gate in BOTH full and compact
+    assert "## Profile Mode" in full and "## Loop Prerequisites" in full
     assert full.index("## Profile Mode") < full.index("## Loop Prerequisites"), (
-        "Profile Mode must appear before Loop Prerequisites (MCP gate)"
+        "SKILL.md: Profile Mode must appear before Loop Prerequisites (MCP gate)"
+    )
+    assert "**Profile mode" in compact and "**Loop MCP gate" in compact
+    assert compact.index("**Profile mode") < compact.index("**Loop MCP gate"), (
+        "SKILL-compact.md: Profile mode must appear before Loop MCP gate"
     )
 
-    for label, text in (("SKILL.md", full), ("SKILL-compact.md", compact)):
-        lower = text.lower()
-        assert "profile" in lower, f"{label} missing profile mode"
-        assert "exempt" in lower and "interlab-mcp" in text, (
-            f"{label} must explicitly exempt profile mode from the interlab MCP gate"
-        )
-        assert "clavain:aleph-debug" in text, f"{label} missing known-commit regression boundary"
-        assert "interflux:fd-performance" in text, f"{label} missing diff speed review boundary"
-        # Lens 3 safety guardrails: copy-only, plain EXPLAIN on live, secret dumps, output-equality
-        assert "never" in lower and "live" in lower and "copy" in lower, (
-            f"{label} missing copy-only / never-live-production guardrail"
-        )
-        assert "Plain `EXPLAIN`" in text or "plain `EXPLAIN`" in text, (
-            f"{label} missing plain EXPLAIN guardrail for live DBs"
-        )
-        assert "EXPLAIN (ANALYZE, BUFFERS)" in text, (
-            f"{label} missing EXPLAIN (ANALYZE, BUFFERS) copy-only guidance"
-        )
-        assert "secret" in lower and "flamegraph" in lower, (
-            f"{label} missing secret-hygiene guardrail for dumps/flamegraphs/traces"
-        )
-        assert "output-equality" in lower, (
-            f"{label} missing output-equality correctness parity guardrail"
-        )
+    # Full-clause guardrail & routing assertions on SKILL.md (meaning-preserving)
+    for clause in (
+        "explicitly exempt from** the `interlab` MCP check",
+        "interlab-mcp` is unavailable",
+        "stop after reporting",
+        "clavain:aleph-debug",
+        "interflux:fd-performance",
+        "Profile a copy or disposable instance only — **NEVER** live production.",
+        "Plain `EXPLAIN` only on live DBs (`EXPLAIN ANALYZE` executes writes).",
+        "Run `EXPLAIN (ANALYZE, BUFFERS)` on a disposable copy only.",
+        "never commit, paste raw dumps in PRs, or upload externally.",
+        "exact same workload before and after plus an **output-equality check**",
+    ):
+        assert clause in full, f"SKILL.md missing required guardrail/routing clause {clause!r}"
+
+    # Full-clause guardrail & routing assertions on SKILL-compact.md (meaning-preserving)
+    for clause in (
+        "Profile mode (BEFORE & exempt from MCP gate)",
+        "works without `interlab-mcp`",
+        "stop if diagnosis-only/no MCP",
+        "clavain:aleph-debug",
+        "interflux:fd-performance",
+        "Copy/disposable only (never live prod)",
+        "plain `EXPLAIN` only on live DBs (`EXPLAIN (ANALYZE, BUFFERS)` on copies)",
+        "treat dumps/flamegraphs/traces as secret (never commit/paste/upload)",
+        "same workload + output-equality check",
+    ):
+        assert clause in compact, f"SKILL-compact.md missing required guardrail/routing clause {clause!r}"
 
 
 def test_aleph_lab_profile_stack_references():
@@ -139,5 +198,7 @@ def test_aleph_lab_profile_stack_references():
         assert len(content.encode("utf-8")) > 500, f"{filename} is unexpectedly short"
         for kw in keywords:
             assert kw in content, f"{filename} missing expected stack coverage {kw!r}"
+        for forbidden in FORBIDDEN_REF_PATTERNS.get(filename, ()):
+            assert forbidden not in content, f"{filename} still contains forbidden pattern {forbidden!r}"
         # Public path hygiene check
         assert not re.search(r"/(?:home|Users|root)/[A-Za-z0-9._-]+/", content)

@@ -1,6 +1,6 @@
 ---
 name: aleph-lab
-description: Measurement-first profiling (profile mode, no MCP required) and autonomous experiment / --multi campaign loop via interlab MCP with mutation provenance; supersedes autoresearch and autoresearch-multi.
+description: Measurement-first profiling (profile mode, no MCP — use when something is slow and you do not know why) and autonomous experiment / --multi loop via interlab MCP with mutation provenance; supersedes autoresearch and autoresearch-multi.
 ---
 
 # Aleph Lab — Profile, Experiment & Campaign Loop
@@ -9,13 +9,13 @@ Measure first (`profile` mode), then optimize metrics (latency, binary size, tes
 
 ## Mode Selection & Boundaries
 
-- **`profile` mode (front door — exempt from MCP gate):** Use when slow or memory-heavy and the bottleneck is unknown. Runs **before** and is **explicitly exempt from** the `interlab` MCP check — works natively even when `interlab-mcp` is unavailable.
+- **`profile` mode (front door — exempt from MCP gate):** Use when something is slow or memory-heavy and the bottleneck (or bad commit) is unknown. Runs **before** and is **explicitly exempt from** the `interlab` MCP check — works natively even when `interlab-mcp` is unavailable.
 - **Experiment / `--multi` loop (requires `interlab` MCP):** Use once you have a repeatable benchmark command and primary metric.
 - **Not for:** Regressions with a known bad commit → `clavain:aleph-debug`; reviewing a diff for speed → `interflux:fd-performance`.
 
 ## Profile Mode (No MCP Required)
 
-1. **Output contract:** Produce **one named bottleneck**, a **measured baseline** (p50/p95/p99 or RSS/allocs), and a **repeatable benchmark command** emitting `METRIC <name>=<value>`, then hand off to the loop below.
+1. **Output & handoff:** Produce **one named bottleneck**, a **measured baseline** (p50/p95/p99 or RSS/allocs), and a **repeatable benchmark command** emitting `METRIC <name>=<value>`. Hand off to the optimization loop below, or **stop after reporting** if the user asked only for diagnosis or `interlab-mcp` is unavailable.
 2. **Safety guardrails (mandatory):**
    - **Copy-only:** Profile a copy or disposable instance only — **NEVER** live production.
    - **DB safety:** Plain `EXPLAIN` only on live DBs (`EXPLAIN ANALYZE` executes writes). Run `EXPLAIN (ANALYZE, BUFFERS)` on a disposable copy only.
@@ -24,7 +24,7 @@ Measure first (`profile` mode), then optimize metrics (latency, binary size, tes
 3. **On-demand stack playbooks (load only the matching stack):**
    - Rust (`flamegraph`/`perf`/`samply`, `dhat`/`heaptrack`, `criterion`): [references/profile-rust.md](references/profile-rust.md)
    - SQL (Postgres/SQLite plans, Prisma/Drizzle N+1, index selectivity): [references/profile-sql.md](references/profile-sql.md)
-   - Node / Next.js (`--cpu-prof`/`--heap-prof`, `0x`/`clinic`, event-loop, bundle/RSC/CWV): [references/profile-node.md](references/profile-node.md)
+   - Node / Next.js (`--cpu-prof`/`--heap-prof`, `0x`, event-loop, bundle/RSC/CWV): [references/profile-node.md](references/profile-node.md)
 
 ## Loop Prerequisites (Iterative Loop & `--multi` Only)
 

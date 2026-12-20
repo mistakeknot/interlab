@@ -4,10 +4,16 @@ On-demand stack guide for `interlab:aleph-lab` `profile` mode. Runs **without** 
 
 ## Safety & Hygiene First (CRITICAL)
 
-- **Copy/disposable DB only:** Profile queries against a restored snapshot, staging clone, or local seeded copy — **NEVER** run load benchmarks or `EXPLAIN ANALYZE` against live production databases.
-- **Plain `EXPLAIN` only on live DBs:** `EXPLAIN ANALYZE` **executes the statement**, including `INSERT`/`UPDATE`/`DELETE`, triggers, sequences, and lock acquisition. Even wrapping in `BEGIN; EXPLAIN ANALYZE ...; ROLLBACK;` acquires locks and causes side effects on live systems. Use plain `EXPLAIN` (no `ANALYZE`) if you must inspect a plan on a live database; run `EXPLAIN (ANALYZE, BUFFERS)` **only on a disposable copy**.
-- **SQL traces are secret:** Query logs, bind parameters, and execution plans with literals can contain PII, emails, tokens, or business secrets. Store captures in an untracked temp directory, redact literals before sharing, and never commit or paste raw SQL dumps into PRs.
-- **Exact workload + output-equality check:** Verify the optimized query returns the exact same result set (normalized/sorted row hash or count + sample diff) on the same dataset before declaring a speedup.
+- **Dedicated disposable copy only:** Profile queries against a dedicated local/ephemeral restored snapshot or local seeded copy — **NEVER** run load benchmarks or `EXPLAIN ANALYZE` against live production databases or shared staging databases (shared staging is not disposable).
+- **Plain `EXPLAIN` only on live DBs:** `EXPLAIN ANALYZE` **executes the statement**, including `INSERT`/`UPDATE`/`DELETE`, triggers, sequences, and lock acquisition. Even wrapping in `BEGIN; EXPLAIN ANALYZE ...; ROLLBACK;` acquires locks and causes side effects on live systems. Use plain `EXPLAIN` (no `ANALYZE`) if you must inspect a plan on a live database; run `EXPLAIN (ANALYZE, BUFFERS)` **only on a disposable copy**. On a disposable copy, `EXPLAIN (ANALYZE, BUFFERS)` on a write still mutates data — wrap writes in `BEGIN; ...; ROLLBACK;` there or reset/re-restore the copy between runs so every run sees the exact same dataset.
+- **SQL plans and traces are secret:** Query logs, bind parameters, and execution plans with literals can contain PII, emails, tokens, or business secrets. Store captures inside an untracked temp directory (`PROF_DIR="$(mktemp -d)"`; re-set in each new shell), redact literals before sharing, never commit or paste raw SQL dumps into PRs, and **never upload plans to public plan visualizers**.
+- **Exact workload + full result-set equality:** Hash the **entire** result set on the exact same dataset before and after:
+  - If the query has an `ORDER BY`, hash the full result set **in its exact returned order** (do not sort first — sorting hides a broken or dropped `ORDER BY`).
+  - Sort rows **only** when the query has no `ORDER BY` (unordered result set).
+
+```bash
+PROF_DIR="$(mktemp -d)"
+```
 
 ## 1. PostgreSQL (`EXPLAIN` vs `EXPLAIN (ANALYZE, BUFFERS)`)
 
@@ -17,7 +23,11 @@ On-demand stack guide for `interlab:aleph-lab` `profile` mode. Runs **without** 
   ```
 - **On a disposable copy (measured execution + I/O):**
   ```sql
-  EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) <query>;
+  EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) <select-query>;
+  -- For writes on a disposable copy, prevent mutating subsequent runs:
+  BEGIN;
+  EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) <write-query>;
+  ROLLBACK;
   ```
 
 **How to read the plan:**
@@ -28,7 +38,7 @@ On-demand stack guide for `interlab:aleph-lab` `profile` mode. Runs **without** 
 
 ## 2. Index Selectivity & Cardinality Checks
 
-Before adding an index, check column cardinality and selectivity on the copy:
+Before adding an index, check column cardinality and selectivity on the disposable copy:
 
 ```sql
 SELECT attname, null_frac, n_distinct, correlation
@@ -41,9 +51,17 @@ WHERE schemaname = 'public' AND tablename = '<table_name>';
 - **Covering indexes:** Use `INCLUDE (col1, col2)` when an index-only scan avoids heap fetches.
 - **Non-sargable predicates:** `WHERE LOWER(email) = ...` or `WHERE created_at + interval '1 day' > now()` defeats normal B-tree indexes — use an expression index or rewrite the predicate to compare raw column values.
 
-## 3. SQLite (`EXPLAIN QUERY PLAN` & Page-Cache / Scan Detection)
+## 3. SQLite (`EXPLAIN QUERY PLAN` & `.stats on`)
 
-Always run on a copy of the `.sqlite`/`.db` file:
+Always create a **consistent** disposable copy first — do **not** raw-`cp` an active WAL-mode SQLite file, which can produce a corrupt or mismatched snapshot. Use SQLite's online backup or `VACUUM INTO`:
+
+```bash
+sqlite3 source.db ".backup '${PROF_DIR:?}/copy.db'"
+# Alternative (also compacts the copy):
+# sqlite3 source.db "VACUUM INTO '${PROF_DIR:?}/copy.db';"
+```
+
+Inspect the plan and runtime scan/cache counters on `"${PROF_DIR:?}/copy.db"`:
 
 ```sql
 EXPLAIN QUERY PLAN <query>;
@@ -54,15 +72,13 @@ EXPLAIN QUERY PLAN <query>;
 - `USE TEMP B-TREE FOR ORDER BY` / `GROUP BY` (missing index matching sort/group order).
 - `AUTOMATIC COVERING INDEX` (SQLite building a throwaway index every run — materialize a real index).
 
-**Page-cache and row-scan checks in `sqlite3` CLI:**
+**Scan and page-cache telemetry in `sqlite3` CLI:**
 ```sql
 .timer on
-.scanstats on
-PRAGMA page_size;
-PRAGMA cache_size;
+.stats on
 <query>;
 ```
-Compare `rows visited` vs `rows returned` — a high ratio indicates an unindexed filter or poor index selectivity.
+Inspect **Fullscan Steps** (high values confirm unindexed full-table scans), **Sort Operations**, and **page cache hits/misses** (`Pagecache` / `Pager` lines). *(Note: `PRAGMA cache_size;` only reports the configured limit, not cache hit/miss behavior.)*
 
 ## 4. ORM N+1 Query Logging (Prisma & Drizzle)
 
@@ -95,14 +111,18 @@ When latency comes from dozens/hundreds of small queries instead of one slow que
   ```
   Fix N+1 loops with Drizzle relational queries (`with:`), explicit `.leftJoin()`/`.innerJoin()`, or `inArray(...)` batching.
 
-## 5. Correctness Parity & Handoff to `aleph-lab`
+## 5. Correctness Parity, Cleanup & Handoff to `aleph-lab`
 
 Wrap the fixed query/endpoint against the disposable DB copy in a repeatable script that:
-1. Resets or warms cache consistently across runs.
-2. Compares normalized output (sorted JSON/CSV hash) against the baseline golden output (fail on any diff).
+1. Resets or warms cache consistently across runs (and restores/rolls back the copy if testing writes).
+2. Hashes the **full result set** and compares against the golden baseline hash — preserving exact row order for queries with `ORDER BY`, and sorting rows only for unordered queries (exit non-zero on any diff).
 3. Emits machine-readable metrics:
    ```bash
    METRIC query_p95_ms=184.2
    METRIC query_count=47
    ```
-4. Hand off the single named bottleneck, baseline, and benchmark command to `aleph-lab`'s optimization loop.
+4. Delete raw plan/trace captures and any temporary restored DB copy after extracting summary numbers:
+   ```bash
+   rm -rf "${PROF_DIR:?}"
+   ```
+5. Hand off the single named bottleneck, baseline, and benchmark command to `aleph-lab`'s optimization loop (or stop after reporting if diagnosis-only or `interlab-mcp` is unavailable).
