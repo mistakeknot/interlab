@@ -5,7 +5,7 @@ On-demand stack guide for `interlab:aleph-lab` `profile` mode. Runs **without** 
 ## Safety & Hygiene First
 
 - **Copy / local build only:** Profile against a local production build and disposable/seeded data — **NEVER** attach profilers, load generators, or heap snapshots to live production instances.
-- **Profiles and snapshots are secret:** `.cpuprofile`, `.heapprofile`, `.heapsnapshot`, Chrome traces, and HAR files capture environment variables, session cookies, JWTs, request bodies, and PII in memory. Direct **every** artifact (including `--diagnostic-dir`) into an untracked temp directory (`PROF_DIR="$(mktemp -d)"`; re-set in each new shell), delete it after summarizing metrics, and never commit, paste raw dumps into PRs, or upload to external trace viewers.
+- **Profiles and snapshots are secret:** `.cpuprofile`, `.heapprofile`, `.heapsnapshot`, Chrome traces, and HAR files capture environment variables, session cookies, JWTs, request bodies, and PII in memory. Direct **every** artifact (including `--diagnostic-dir`) into one untracked temp directory (`PROF_DIR="$(mktemp -d)"` once, then re-export that **same** literal path in any subsequent shell — do not call `mktemp -d` again or earlier captures will be missed by cleanup), delete it after summarizing metrics, and never commit, paste raw dumps into PRs, or upload to external trace viewers.
 - **Exact workload + output-equality check:** Replay the exact same request corpus/inputs before and after and assert status + full response-body equality so a faster wrong response fails.
 
 ```bash
@@ -67,13 +67,21 @@ console.log({
 
 Always analyze a **production build**, never `next dev`:
 
-- **Next.js 16.1+ (Turbopack default):** `@next/bundle-analyzer` emits no report under Turbopack. Use the built-in analyzer:
+- **Next.js 16.4+ (Turbopack default):** `@next/bundle-analyzer` emits no report under Turbopack. Use the built-in analyzer:
   ```bash
   npx next analyze --output
   ```
-- **Next.js <= 15 (or explicit webpack builds):** Configure `@next/bundle-analyzer` (gated by `ANALYZE=true`) and force webpack:
+- **Next.js 16.1–16.3:** Use the experimental analyzer command:
+  ```bash
+  npx next experimental-analyze --output
+  ```
+- **Next.js 16.0 (or explicit webpack builds on 16.x):** Configure `@next/bundle-analyzer` (gated by `ANALYZE=true`) and opt into webpack:
   ```bash
   ANALYZE=true npx next build --webpack
+  ```
+- **Next.js <= 15:** Webpack is already the default and `--webpack` is rejected as an unknown option. Configure `@next/bundle-analyzer` and run:
+  ```bash
+  ANALYZE=true npx next build
   ```
 - Inspect client chunk sizes (and First Load JS build output on Next.js <= 15, where it is reported):
   - Heavy server-only libraries pulled across a `'use client'` boundary.

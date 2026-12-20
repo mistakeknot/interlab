@@ -8,7 +8,7 @@ On-demand stack guide for `interlab:aleph-lab` `profile` mode. Runs **without** 
 - **Profiles are secret:** Flamegraphs, `perf.data`, `dhat-heap.json`, and `heaptrack.*.zst` files can contain memory contents, arguments, or symbol/path details. Write **every** artifact (including intermediate `perf.data` and `dhat-heap.json`) inside an untracked temp directory, never commit them, never paste raw dumps into PRs, and never upload them externally.
 - **Exact workload + output-equality check:** Capture a deterministic input fixture and verify identical full output (`diff -u` or `sha256sum`) before and after any optimization.
 
-Initialize an untracked temp directory at the start of every profiling shell (many agent shells do not persist environment variables across commands — re-set `PROF_DIR` in each new shell):
+Create **one** untracked temp directory at the start of a profiling session (many agent shells do not persist environment variables across commands — re-export the **same** literal `PROF_DIR` path in each new shell instead of calling `mktemp -d` again, so the final `rm -rf "${PROF_DIR:?}"` removes every capture):
 
 ```bash
 REPO_DIR="$(pwd)"
