@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -156,6 +157,46 @@ esac`)
 	} {
 		if strings.Contains(out, forbid) {
 			t.Errorf("dispatch output must not contain %q\nfull output:\n%s", forbid, out)
+		}
+	}
+}
+
+func TestDispatchCampaignsBdDisappearsBeforeClaim(t *testing.T) {
+	rmPath := systemBin(t, "rm")
+
+	fakeBD(t, fmt.Sprintf(`case "$1 $2 $3" in
+  "state epic-1 campaign_ids") echo "camp-1" ;;
+  "state camp-1 campaign_name") echo "speed" ;;
+  "state camp-1 campaign_dir") echo "/campaigns/speed" ;;
+  "show camp-1 ")
+    printf "Title: speed\nStatus: open\n"
+    "%s" -f "$0"
+    ;;
+  *)
+    echo "unexpected bd call: $*" >&2
+    exit 9
+    ;;
+esac`, rmPath))
+
+	out := callDispatch(t, "epic-1")
+
+	for _, want := range []string{
+		"▶ 0 ready",
+		"✗ 1 claim_failed",
+		"✗ **speed** (`camp-1`)",
+		"not dispatched",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dispatch output missing %q when bd disappears before claim\nfull output:\n%s", want, out)
+		}
+	}
+	for _, forbid := range []string{
+		"▶ **speed**",
+		"/campaigns/speed",
+		"**Next step:** Run experiments",
+	} {
+		if strings.Contains(out, forbid) {
+			t.Errorf("dispatch output must not contain %q when bd disappears before claim\nfull output:\n%s", forbid, out)
 		}
 	}
 }

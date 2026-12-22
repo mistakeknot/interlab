@@ -1,11 +1,31 @@
 package orchestration
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// systemBin locates a standard POSIX utility without picking up user PATH wrappers
+// that may fail when tests isolate PATH to a temp directory.
+func systemBin(t *testing.T, name string) string {
+	t.Helper()
+	for _, dir := range []string{"/bin", "/usr/bin"} {
+		p := filepath.Join(dir, name)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p
+		}
+	}
+	p, err := exec.LookPath(name)
+	if err != nil {
+		t.Skipf("%s not found", name)
+	}
+	return p
+}
 
 // fakeBD installs an executable named bd that runs body, alone on PATH.
 // Scripts should use POSIX /bin/sh builtins so they do not depend on external PATH tools.
@@ -100,5 +120,43 @@ exit 1`)
 	}
 	if len(msg) > 600 {
 		t.Errorf("error message too long (%d bytes); expected bounded output", len(msg))
+	}
+}
+
+func TestBdUpdateClaimSucceedingDoesNotWaitOnLingeringChild(t *testing.T) {
+	sleepPath := systemBin(t, "sleep")
+
+	fakeBD(t, fmt.Sprintf(`"%s" 2 &
+exit 0`, sleepPath))
+
+	start := time.Now()
+	err := bdUpdateClaim("bead-1")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("expected nil on succeeding claim with lingering child, got: %v", err)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Errorf("bdUpdateClaim waited %v for lingering background child", elapsed)
+	}
+}
+
+func TestBdUpdateClaimRefusingDoesNotWaitOnLingeringChild(t *testing.T) {
+	sleepPath := systemBin(t, "sleep")
+
+	fakeBD(t, fmt.Sprintf(`echo "claim refused: already owned by another holder" >&2
+"%s" 2 &
+exit 1`, sleepPath))
+
+	start := time.Now()
+	err := bdUpdateClaim("bead-1")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected error when bd refuses claim, got nil")
+	}
+	if !strings.Contains(err.Error(), "already owned by another holder") {
+		t.Errorf("error should include bd stderr, got: %v", err)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Errorf("bdUpdateClaim waited %v for lingering background child", elapsed)
 	}
 }

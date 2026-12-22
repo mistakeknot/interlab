@@ -83,7 +83,7 @@ func HandleDispatchCampaigns(ctx context.Context, req mcp.CallToolRequest) (*mcp
 			status = "in_progress"
 			inProgressCount++
 		default:
-			if err := bdUpdateClaim(cid); err != nil {
+			if err := bdUpdateClaimRequired(cid); err != nil {
 				instructions = append(instructions, DispatchInstruction{
 					Name:       name,
 					BeadID:     cid,
