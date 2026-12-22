@@ -1,10 +1,74 @@
 package orchestration
 
 import (
+	"bytes"
 	"fmt"
 	"os/exec"
 	"strings"
 )
+
+const (
+	maxBdErrorCapture = 8192
+	maxBdErrorLen     = 512
+)
+
+// limitedBuffer captures up to max bytes written to it, discarding any excess
+// without returning a write error so child processes do not hit broken pipes.
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	rem := b.max - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			b.buf.Write(p[:rem])
+			b.truncated = true
+		} else {
+			b.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+// formatBdError normalizes CLI error output into a single bounded line.
+func formatBdError(s string, wasTruncated bool, maxRunes int) string {
+	var parts []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			parts = append(parts, line)
+		}
+	}
+	msg := strings.Join(parts, "; ")
+	if msg == "" {
+		return ""
+	}
+	if maxRunes <= 0 {
+		return msg
+	}
+	runes := []rune(msg)
+	if len(runes) > maxRunes {
+		if maxRunes <= 3 {
+			return string(runes[:maxRunes])
+		}
+		return string(runes[:maxRunes-3]) + "..."
+	}
+	if wasTruncated {
+		if maxRunes <= 3 {
+			return string(runes[:min(len(runes), maxRunes)])
+		}
+		if len(runes) > maxRunes-3 {
+			return string(runes[:maxRunes-3]) + "..."
+		}
+		return msg + "..."
+	}
+	return msg
+}
 
 // BeadStatus holds metadata returned by bd show.
 type BeadStatus struct {
@@ -85,14 +149,30 @@ func bdSetState(beadID, key, value string) error {
 	return nil
 }
 
-// bdUpdateClaim claims a bead. Best-effort: returns nil if bd is not available.
+// bdUpdateClaim claims a bead via `bd update <id> --claim`.
+// Best-effort when bd is absent: returns nil if bd is not on PATH.
+// When bd is installed and refuses or fails the claim, the returned error
+// includes bd's error output (bounded in length).
 func bdUpdateClaim(beadID string) error {
 	if !bdAvailable() {
 		return nil
 	}
 
-	err := exec.Command("bd", "update", beadID, "--claim").Run()
+	cmd := exec.Command("bd", "update", beadID, "--claim")
+	stderr := &limitedBuffer{max: maxBdErrorCapture}
+	stdout := &limitedBuffer{max: maxBdErrorCapture}
+	cmd.Stderr = stderr
+	cmd.Stdout = stdout
+
+	err := cmd.Run()
 	if err != nil {
+		msg := formatBdError(stderr.buf.String(), stderr.truncated, maxBdErrorLen)
+		if msg == "" {
+			msg = formatBdError(stdout.buf.String(), stdout.truncated, maxBdErrorLen)
+		}
+		if msg != "" {
+			return fmt.Errorf("bd update --claim: %w: %s", err, msg)
+		}
 		return fmt.Errorf("bd update --claim: %w", err)
 	}
 	return nil

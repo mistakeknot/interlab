@@ -14,6 +14,6 @@ description: Profile mode (no MCP — when something is slow and you do not know
    - **No manual `git` commands**; discard if secondary degrades **>20%**.
    - **Non-finite/missing:** **MUST log `crash`** (never `discard`). **Record-only:** `record`|`crash`.
    - **Breakers:** 50 runs, 3 consecutive crashes, 10 runs without improvement.
-3. **Multi (`--multi`):** `plan_campaigns` (`plan_json`, `bd`) → `dispatch_campaigns` (claims only) → **spawn one parallel subagent** per ready campaign in `working_directory` (no `init_experiment`) → `status_campaigns` → `synthesize_campaigns`.
+3. **Multi:** `plan_campaigns` (`plan_json`, `bd`) → `dispatch_campaigns` (claims; `claim_failed` blocked) → **spawn one parallel subagent** per ready campaign in `working_directory` (no `init_experiment`) → `status_campaigns` → `synthesize_campaigns`.
 
 Supersedes `autoresearch` and `autoresearch-multi`.
