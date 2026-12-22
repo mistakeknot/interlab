@@ -8,19 +8,20 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
-// DispatchInstruction describes a campaign ready for execution.
+// DispatchInstruction describes the dispatch status of a campaign.
 type DispatchInstruction struct {
 	Name             string `json:"name"`
 	BeadID           string `json:"bead_id"`
-	Directory        string `json:"directory"`
+	Directory        string `json:"directory,omitempty"`
 	BenchmarkCommand string `json:"benchmark_command,omitempty"`
 	Status           string `json:"status"`
 	WaitingOn        string `json:"waiting_on,omitempty"`
+	ClaimError       string `json:"claim_error,omitempty"`
 }
 
 // DispatchCampaignsTool is the MCP tool definition for dispatch_campaigns.
 var DispatchCampaignsTool = mcp.NewTool("dispatch_campaigns",
-	mcp.WithDescription("Identify ready campaigns and return dispatch instructions. Idempotent — call again after campaigns complete to dispatch newly unblocked ones."),
+	mcp.WithDescription("Identify and claim ready campaigns, returning dispatch instructions. Campaigns whose claim fails are reported as claim_failed with the bd error and are not dispatched. Idempotent — call again after campaigns complete to dispatch newly unblocked ones."),
 	mcp.WithString("parent_bead_id", mcp.Required(), mcp.Description("Parent bead ID from plan_campaigns")),
 )
 
@@ -47,6 +48,7 @@ func HandleDispatchCampaigns(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	readyCount := 0
 	inProgressCount := 0
 	completedCount := 0
+	claimFailedCount := 0
 	waitingCount := 0
 
 	for _, cid := range campaignIDs {
@@ -81,45 +83,29 @@ func HandleDispatchCampaigns(ctx context.Context, req mcp.CallToolRequest) (*mcp
 			status = "in_progress"
 			inProgressCount++
 		default:
+			if err := bdUpdateClaimRequired(cid); err != nil {
+				instructions = append(instructions, DispatchInstruction{
+					Name:       name,
+					BeadID:     cid,
+					Status:     "claim_failed",
+					ClaimError: err.Error(),
+				})
+				claimFailedCount++
+				continue
+			}
 			status = "ready"
 			readyCount++
 		}
 
-		inst := DispatchInstruction{
+		instructions = append(instructions, DispatchInstruction{
 			Name:      name,
 			BeadID:    cid,
 			Directory: dir,
 			Status:    status,
-		}
-
-		// For ready campaigns, claim the bead.
-		if status == "ready" {
-			if err := bdUpdateClaim(cid); err != nil {
-				// Non-fatal — still report as ready.
-				inst.Status = "ready (claim failed)"
-			}
-		}
-
-		instructions = append(instructions, inst)
+		})
 	}
 
-	// Check for waiting campaigns: "ready" campaigns whose dependencies are not yet completed.
-	// Re-classify: a "ready" campaign with uncompleted deps is actually "waiting".
-	// Build a set of completed bead IDs for fast lookup.
-	completedSet := make(map[string]bool)
-	for _, inst := range instructions {
-		if inst.Status == "completed" {
-			completedSet[inst.BeadID] = true
-		}
-	}
-
-	// We don't have explicit dep info here, so waiting detection is based on
-	// bead status only. All non-closed, non-in_progress beads are "ready" if
-	// bd reports them as open. The bd update --claim call above ensures they
-	// transition properly.
-	// No reclassification needed — bead status is authoritative.
-
-	waitingCount = len(instructions) - readyCount - inProgressCount - completedCount
+	waitingCount = len(instructions) - readyCount - inProgressCount - completedCount - claimFailedCount
 
 	// Build markdown summary.
 	var b strings.Builder
@@ -127,6 +113,9 @@ func HandleDispatchCampaigns(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	fmt.Fprintf(&b, "**Parent bead:** %s\n", parentBeadID)
 	fmt.Fprintf(&b, "**Campaigns:** %d total | ", len(instructions))
 	fmt.Fprintf(&b, "▶ %d ready | ◐ %d in_progress | ✓ %d completed", readyCount, inProgressCount, completedCount)
+	if claimFailedCount > 0 {
+		fmt.Fprintf(&b, " | ✗ %d claim_failed", claimFailedCount)
+	}
 	if waitingCount > 0 {
 		fmt.Fprintf(&b, " | ⏳ %d waiting", waitingCount)
 	}
@@ -141,6 +130,8 @@ func HandleDispatchCampaigns(ctx context.Context, req mcp.CallToolRequest) (*mcp
 			icon = "◐"
 		case "completed":
 			icon = "✓"
+		case "claim_failed":
+			icon = "✗"
 		default:
 			icon = "⏳"
 		}
@@ -152,14 +143,26 @@ func HandleDispatchCampaigns(ctx context.Context, req mcp.CallToolRequest) (*mcp
 		if inst.WaitingOn != "" {
 			fmt.Fprintf(&b, " [waiting on: %s]", inst.WaitingOn)
 		}
+		if inst.ClaimError != "" {
+			fmt.Fprintf(&b, " [claim_failed: %s]", inst.ClaimError)
+		}
 		fmt.Fprintf(&b, "\n")
 	}
 
 	if readyCount > 0 {
 		fmt.Fprintf(&b, "\n**Next step:** Run experiments for the %d ready campaign(s) above.\n", readyCount)
+		if claimFailedCount > 0 {
+			fmt.Fprintf(&b, "\n**Claim failures:** %d campaign(s) could not be claimed and were not dispatched. Resolve the claim error(s) above before retrying.\n", claimFailedCount)
+		}
+	} else if claimFailedCount > 0 {
+		if inProgressCount > 0 {
+			fmt.Fprintf(&b, "\n**Status:** %d campaign(s) are in progress; %d campaign(s) could not be claimed and were not dispatched. Resolve the claim error(s) above before retrying.\n", inProgressCount, claimFailedCount)
+		} else {
+			fmt.Fprintf(&b, "\n**Blocked:** %d campaign(s) could not be claimed and were not dispatched. Resolve the claim error(s) above before retrying.\n", claimFailedCount)
+		}
 	} else if inProgressCount > 0 {
 		fmt.Fprintf(&b, "\n**Status:** All dispatchable campaigns are in progress. Call again after they complete.\n")
-	} else if completedCount == len(instructions) {
+	} else if len(instructions) > 0 && completedCount == len(instructions) {
 		fmt.Fprintf(&b, "\n**All campaigns completed.** The experiment plan is done.\n")
 	}
 

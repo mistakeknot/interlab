@@ -104,7 +104,7 @@ bd close <id>                         # Mark complete
 ### Four Orchestration Tools
 
 1. **plan_campaigns** — Agent provides campaign specs + dependency graph → tool creates beads, directories, JSONL configs
-2. **dispatch_campaigns** — Reads plan, identifies ready campaigns (deps met), returns dispatch instructions
+2. **dispatch_campaigns** — Reads plan, claims ready campaigns via `bd`, returns dispatch instructions (refused claims are reported as `claim_failed` with the `bd` error and not dispatched)
 3. **status_campaigns** — Reads bead state + JSONL per campaign, returns aggregate progress
 4. **synthesize_campaigns** — Reads completed results, generates cross-campaign report, closes parent bead
 

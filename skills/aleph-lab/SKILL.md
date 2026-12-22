@@ -37,7 +37,7 @@ Measure first (`profile` mode), then optimize metrics (latency, binary size, tes
 
 Check for an active campaign (`hooks/detect-campaign.sh`, existing `interlab.md`, or active campaign beads) before setup:
 - **Single-campaign resume:** Read `interlab.md` and `mutation_query`/logs, then jump to **Step 3 (Iterate)**. **Do NOT call `init_experiment` again** and do not re-run the baseline (resets counters and clears file scope).
-- **Multi-campaign resume (`--multi`):** Call `status_campaigns` for `parent_bead_id`. Do not re-run `plan_campaigns`; re-spawn only incomplete stopped campaigns.
+- **Multi-campaign resume (`--multi`):** Call `status_campaigns` for `parent_bead_id` (skip `plan_campaigns`); re-spawn stopped campaigns, and run `dispatch_campaigns` to succeed first for previously refused work.
 
 ## Single-Campaign Workflow (Fresh Campaign Only)
 
@@ -56,7 +56,7 @@ Check for an active campaign (`hooks/detect-campaign.sh`, existing `interlab.md`
 
 1. **Decompose:** 2–5 disjoint campaigns (non-overlapping scopes or worktrees).
 2. **Plan (`plan_campaigns`):** Pass `plan_json` to create campaign beads + scopes under `parent_bead_id` (requires `bd`).
-3. **Claim & Spawn (`dispatch_campaigns`):** **`dispatch_campaigns` only claims beads and returns ready campaigns; it does NOT launch agents**. Spawn **one parallel subagent per ready campaign** in its `working_directory`, instructing children to iterate directly and **NOT call `init_experiment`** (erases planned scope).
+3. **Claim & Spawn (`dispatch_campaigns`):** **`dispatch_campaigns` only claims beads and returns ready campaigns; it does NOT launch agents**. Refused claims return `claim_failed` + `bd` error (not dispatched). Spawn **one parallel subagent per ready campaign** in its `working_directory`, instructing children to iterate directly and **NOT call `init_experiment`** (erases planned scope).
 4. **Monitor & Synthesize:** `status_campaigns` → `synthesize_campaigns`.
 
 ## Hard Invariants & Legacy
