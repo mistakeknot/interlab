@@ -1,37 +1,52 @@
 package orchestration
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
-	"io"
-	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
 	maxBdErrorCapture = 8192
 	maxBdErrorLen     = 512
+	bdClaimWaitDelay  = 100 * time.Millisecond
 )
 
-// readBoundedFile reads up to maxBytes from the start of f and reports whether
-// more data was present. Using regular temp files for cmd.Stdout/cmd.Stderr
-// avoids pipes so os/exec returns as soon as bd exits even if a background
-// descendant inherits stdout/stderr.
-func readBoundedFile(f *os.File, maxBytes int) (string, bool) {
-	if f == nil {
-		return "", false
+// limitedBuffer captures up to max bytes written to it, discarding any excess
+// without returning a write error so child processes do not hit broken pipes.
+// It is safe for concurrent use with os/exec pipe copy goroutines.
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.max - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			b.buf.Write(p[:rem])
+			b.truncated = true
+		} else {
+			b.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return "", false
-	}
-	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
-	if err != nil {
-		return "", false
-	}
-	if len(data) > maxBytes {
-		return string(data[:maxBytes]), true
-	}
-	return string(data), false
+	return len(p), nil
+}
+
+func (b *limitedBuffer) snapshot() (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String(), b.truncated
 }
 
 // formatBdError normalizes CLI error output into a single bounded line.
@@ -165,29 +180,25 @@ func bdUpdateClaim(beadID string) error {
 // silently succeed.
 func bdUpdateClaimRequired(beadID string) error {
 	cmd := exec.Command("bd", "update", beadID, "--claim")
+	stderr := &limitedBuffer{max: maxBdErrorCapture}
+	stdout := &limitedBuffer{max: maxBdErrorCapture}
+	cmd.Stderr = stderr
+	cmd.Stdout = stdout
+	// Bound how long os/exec waits for inherited stdout/stderr pipes to close
+	// after bd exits so a lingering background descendant cannot hang dispatch.
+	cmd.WaitDelay = bdClaimWaitDelay
 
-	stderrFile, err := os.CreateTemp("", "interlab-bd-err-*")
-	if err == nil {
-		defer func() {
-			stderrFile.Close()
-			os.Remove(stderrFile.Name())
-		}()
-		cmd.Stderr = stderrFile
-	}
-	stdoutFile, err := os.CreateTemp("", "interlab-bd-out-*")
-	if err == nil {
-		defer func() {
-			stdoutFile.Close()
-			os.Remove(stdoutFile.Name())
-		}()
-		cmd.Stdout = stdoutFile
-	}
-
-	if err := cmd.Run(); err != nil {
-		raw, truncated := readBoundedFile(stderrFile, maxBdErrorCapture)
+	err := cmd.Run()
+	if err != nil {
+		// If bd itself exited 0 and only a lingering descendant kept a pipe
+		// open past WaitDelay, treat the claim as succeeded.
+		if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+			return nil
+		}
+		raw, truncated := stderr.snapshot()
 		msg := formatBdError(raw, truncated, maxBdErrorLen)
 		if msg == "" {
-			raw, truncated = readBoundedFile(stdoutFile, maxBdErrorCapture)
+			raw, truncated = stdout.snapshot()
 			msg = formatBdError(raw, truncated, maxBdErrorLen)
 		}
 		if msg != "" {

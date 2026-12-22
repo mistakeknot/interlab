@@ -160,3 +160,97 @@ exit 1`, sleepPath))
 		t.Errorf("bdUpdateClaim waited %v for lingering background child", elapsed)
 	}
 }
+
+func TestBdUpdateClaimRefusalSurvivesMissingTMPDIR(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing-tmpdir"))
+	fakeBD(t, `echo "claim refused: claimant identity required" >&2
+exit 1`)
+
+	err := bdUpdateClaim("bead-1")
+	if err == nil {
+		t.Fatal("expected error when bd refuses claim, got nil")
+	}
+	if !strings.Contains(err.Error(), "claimant identity required") {
+		t.Errorf("refusal message lost when TMPDIR is missing, got: %v", err)
+	}
+}
+
+func TestBdUpdateClaimDescendantCannotWriteAfterReturn(t *testing.T) {
+	sleepPath := systemBin(t, "sleep")
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+	marker := filepath.Join(t.TempDir(), "write-status")
+
+	// Descendant waits until after bdUpdateClaim has returned, then attempts to
+	// write to its inherited stderr descriptor. With closed pipes (not unlinked
+	// temp files), the write must fail with EPIPE so the descendant cannot grow
+	// memory or disk after return.
+	fakeBD(t, fmt.Sprintf(`echo "claim refused: already owned" >&2
+(
+  trap '' PIPE
+  "%s" 0.3
+  if printf 'post-return-write\n' >&2; then
+    printf 'still-writable' > "%s"
+  else
+    printf 'closed' > "%s"
+  fi
+) &
+exit 1`, sleepPath, marker, marker))
+
+	start := time.Now()
+	err := bdUpdateClaim("bead-1")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected error when bd refuses claim, got nil")
+	}
+	if !strings.Contains(err.Error(), "already owned") {
+		t.Errorf("error should include bd refusal message, got: %v", err)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Errorf("bdUpdateClaim waited %v for lingering descendant", elapsed)
+	}
+
+	// Wait for the background subshell to record its write outcome.
+	deadline := time.Now().Add(2 * time.Second)
+	var status string
+	for time.Now().Before(deadline) {
+		data, readErr := os.ReadFile(marker)
+		if readErr == nil && len(data) > 0 {
+			status = string(data)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if status != "closed" {
+		t.Errorf("descendant stderr after return = %q, want %q (inherited descriptor stayed writable)", status, "closed")
+	}
+
+	entries, readErr := os.ReadDir(tmpDir)
+	if readErr != nil {
+		t.Fatalf("ReadDir(tmpDir): %v", readErr)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected no capture files in TMPDIR, found %d", len(entries))
+	}
+}
+
+func TestLimitedBufferCapsMemory(t *testing.T) {
+	b := &limitedBuffer{max: maxBdErrorCapture}
+	chunk := make([]byte, 4096)
+	for i := range chunk {
+		chunk[i] = 'a'
+	}
+	for i := 0; i < 256; i++ { // 1 MiB total
+		n, err := b.Write(chunk)
+		if err != nil || n != len(chunk) {
+			t.Fatalf("Write returned (%d, %v), want (%d, nil)", n, err, len(chunk))
+		}
+	}
+	s, truncated := b.snapshot()
+	if !truncated {
+		t.Error("expected truncated=true after exceeding cap")
+	}
+	if len(s) != maxBdErrorCapture {
+		t.Errorf("buffered length = %d, want %d", len(s), maxBdErrorCapture)
+	}
+}
