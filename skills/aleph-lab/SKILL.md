@@ -11,7 +11,7 @@ Measure first (`profile` mode), then optimize metrics (latency, binary size, tes
 
 - **`profile` mode (front door — exempt from MCP gate):** Use when something is slow or memory-heavy and the bottleneck (or bad commit) is unknown. Runs **before** and is **explicitly exempt from** the `interlab` MCP check — works natively even when `interlab-mcp` is unavailable.
 - **Experiment / `--multi` loop (requires `interlab` MCP):** Use once you have a repeatable benchmark command and primary metric.
-- **Not for:** Regressions with a known bad commit → `clavain:aleph-debug`; reviewing a diff for speed → `interflux:fd-performance`.
+- **Not for:** Regressions with a known bad commit → `clavain:aleph-debug`; reviewing a diff for speed → `pollard:fd-performance`.
 
 ## Profile Mode (No MCP Required)
 

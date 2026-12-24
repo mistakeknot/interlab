@@ -5,7 +5,7 @@ description: Profile mode (no MCP — when something is slow and you do not know
 
 # Aleph Lab (Compact)
 
-- **Profile mode (BEFORE & exempt from MCP gate):** Slow/memory-heavy with unknown bottleneck or commit (works without `interlab-mcp`). Output: 1 named bottleneck, baseline (p50/p95/p99 or RSS/allocs), and `METRIC <name>=<value>` command → hand off to loop (or stop if diagnosis-only/no MCP). Load `references/profile-{rust,sql,node}.md` on demand. Not for known-commit regressions (`clavain:aleph-debug`) or diff review (`interflux:fd-performance`).
+- **Profile mode (BEFORE & exempt from MCP gate):** Slow/memory-heavy with unknown bottleneck or commit (works without `interlab-mcp`). Output: 1 named bottleneck, baseline (p50/p95/p99 or RSS/allocs), and `METRIC <name>=<value>` command → hand off to loop (or stop if diagnosis-only/no MCP). Load `references/profile-{rust,sql,node}.md` on demand. Not for known-commit regressions (`clavain:aleph-debug`) or diff review (`pollard:fd-performance`).
   - **Safety:** Copy/disposable only (never live prod); plain `EXPLAIN` only on live DBs (`EXPLAIN (ANALYZE, BUFFERS)` on copies); treat dumps/flamegraphs/traces as secret (never commit/paste/upload); same workload + output-equality check.
 - **Loop MCP gate (loop & `--multi` only):** `{init,run,log}_experiment`, `mutation_{record,query,genealogy}`, (`--multi`) `{plan,dispatch,status,synthesize}_campaigns`.
 
