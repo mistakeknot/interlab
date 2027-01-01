@@ -6,10 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/detect-campaign.sh"
-            ]
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/detect-campaign.sh\""
           }
         ]
       }
